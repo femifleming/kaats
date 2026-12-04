@@ -282,6 +282,73 @@ void testEditor (const char* snapshotPath)
             if (img.getPixelAt (x, y).getBrightness() < 0.3f) ++dark;
     check (dark > 500 && dark < 20000, "it draws: a little ink on a lot of paper", dark);
 
+    // --- the mouse. Box: centred on x = 260, floor at y = 300, at most 420 x 250.
+    auto src = juce::Desktop::getInstance().getMainMouseSource();
+    const auto ev = [&] (float x, float y, float downX, float downY, bool shift = false)
+    {
+        return juce::MouseEvent (src, { x, y }, shift ? juce::ModifierKeys::shiftModifier : juce::ModifierKeys(),
+                                 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, k, k, juce::Time::getCurrentTime(),
+                                 { downX, downY }, juce::Time::getCurrentTime(), 1, true);
+    };
+    const auto drag = [&] (float x0, float y0, float x1, float y1)
+    {
+        k->mouseDown (ev (x0, y0, x0, y0));
+        k->mouseDrag (ev (x1, y1, x0, y0));
+        k->mouseUp (ev (x1, y1, x0, y0));
+    };
+
+    drag (260.0f + 0.5f * 0.75f * 420.0f, 250.0f, 260.0f + 105.0f, 250.0f);      // right wall in to half width
+    check (std::abs (p->params().width - 0.5f) < 0.01f, "dragging a wall sets the width", p->params().width);
+    check (std::abs (p->params().height - 0.6f) < 1.0e-4f, "... and leaves the height alone", p->params().height);
+    drag (260.0f - 105.0f, 250.0f, 10.0f, 250.0f);                               // left wall out as far as it goes
+    check (std::abs (p->params().width - 1.0f) < 1.0e-4f, "the other wall works too, and stops at full width", p->params().width);
+    drag (260.0f, 300.0f - 0.6f * 250.0f, 260.0f, 300.0f - 0.9f * 250.0f);       // ceiling up
+    check (std::abs (p->params().height - 0.9f) < 0.01f, "dragging the ceiling sets the height", p->params().height);
+    drag (50.0f, 300.0f - 0.9f * 250.0f, 260.0f - 84.0f, 300.0f - 50.0f);        // top left corner: both
+    check (std::abs (p->params().width - 0.4f) < 0.01f && std::abs (p->params().height - 0.2f) < 0.01f,
+           "a top corner does both", p->params().width, p->params().height);
+    drag (260.0f, 395.0f, 400.0f, 200.0f);                                       // nothing there
+    check (std::abs (p->params().width - 0.4f) < 0.01f, "dragging the paper does nothing", p->params().width);
+
+    juce::MouseWheelDetails wheel;
+    wheel.deltaX = 0.0f; wheel.deltaY = 0.25f; wheel.isReversed = false; wheel.isSmooth = false; wheel.isInertial = false;
+    const float mixBefore = p->params().mix;
+    k->mouseWheelMove (ev (260.0f, 200.0f, 260.0f, 200.0f), wheel);
+    check (p->params().mix > mixBefore + 0.1f, "scrolling grows the ball", mixBefore, p->params().mix);
+
+    // the numbers: width, time, feedback, mix in four columns from x = 50, each 105 wide, at y = 338
+    const float speedBefore = p->params().speed;
+    drag (50.0f + 105.0f + 20.0f, 360.0f, 50.0f + 105.0f + 20.0f, 300.0f);       // time up: a slower ball
+    check (p->params().speed < speedBefore - 0.3f, "dragging the time up slows the ball", speedBefore, p->params().speed);
+    drag (50.0f + 20.0f, 360.0f, 50.0f + 20.0f, 0.0f);                           // width all the way up
+    check (std::abs (p->params().width - 1.0f) < 1.0e-4f, "dragging a number changes it", p->params().width);
+    k->mouseDoubleClick (ev (50.0f + 20.0f, 360.0f, 50.0f + 20.0f, 360.0f));
+    check (std::abs (p->params().width - 0.75f) < 1.0e-4f, "double-click puts it back", p->params().width);
+
+    // a click inside the box knocks the ball
+    set (*p, "height", 1.0f); set (*p, "width", 1.0f); set (*p, "speed", 4.0f);
+    for (int i = 0; i < 600; ++i) k->advance (1.0f / 60.0f);                     // let it settle on the floor
+    const float restY = p->view.y.load();
+    k->mouseDown (ev (260.0f, 80.0f, 260.0f, 80.0f));
+    k->mouseUp (ev (260.0f, 80.0f, 260.0f, 80.0f));
+    float topY = 0.0f;
+    for (int i = 0; i < 90; ++i)
+    {
+        k->advance (1.0f / 60.0f);
+        topY = std::max (topY, p->view.y.load());
+    }
+    check (restY < 0.02f && topY > 0.3f, "a click above the ball throws it up", restY, topY);
+
+    // the smallest box with the biggest ball still holds it
+    set (*p, "height", 0.1f); set (*p, "width", 0.1f); set (*p, "mix", 1.0f);
+    for (int i = 0; i < 30; ++i) k->advance (1.0f / 60.0f);
+    auto small = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+    int outside = 0;
+    for (int y = 0; y < small.getHeight(); ++y)      // (the numbers below y = 330 are ink too)
+        for (int x = 0; x < small.getWidth(); ++x)
+            if (y < 330 && small.getPixelAt (x, y).getBrightness() < 0.3f && (x < 237 || x > 283 || y < 273 || y > 302)) ++outside;
+    check (outside == 0, "smallest box, biggest ball: nothing sticks out", outside);
+
     if (snapshotPath != nullptr)
     {
         juce::File f = juce::File::getCurrentWorkingDirectory().getChildFile (snapshotPath);
