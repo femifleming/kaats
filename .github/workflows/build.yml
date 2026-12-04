@@ -1,0 +1,104 @@
+name: build
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-latest
+            package: Kaats-macOS.zip
+          - name: Windows
+            os: windows-latest
+            package: Kaats-Windows.zip
+          - name: Linux
+            os: ubuntu-22.04
+            package: Kaats-Linux.tar.gz
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libjack-jackd2-dev libfreetype-dev libfontconfig1-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libxi-dev \
+            libgl1-mesa-dev mesa-common-dev ninja-build xvfb
+
+      - name: Configure
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            brew list ninja >/dev/null 2>&1 || brew install ninja
+            cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
+          elif [ "$RUNNER_OS" = "Linux" ]; then
+            cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          else
+            cmake -B build -A x64
+          fi
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 4 --target Kaats_All KaatsTest
+
+      - name: Test
+        shell: bash
+        run: |
+          exe="$(find build -type f \( -name KaatsTest -o -name KaatsTest.exe \) -path "*_artefacts*" | head -n 1)"
+          if [ "$RUNNER_OS" = "Linux" ]; then xvfb-run -a "$exe"; else "$exe"; fi
+
+      - name: Validate (pluginval)
+        shell: bash
+        run: |
+          vst3="$(find build -path "*Kaats_artefacts*" -name Kaats.vst3 | head -n 1)"
+          if [ "$RUNNER_OS" = "Linux" ]; then xvfb-run -a ci/pluginval.sh "$vst3"; else ci/pluginval.sh "$vst3"; fi
+
+      - name: Validate (Audio Unit)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          au="$(find build -path "*Kaats_artefacts*" -name Kaats.component | head -n 1)"
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "$au" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          auval -v aufx Kats Frkp
+
+      - name: Package
+        shell: bash
+        run: ci/package.sh "${{ matrix.name }}" build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.package }}
+          path: dist/${{ matrix.package }}
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Checksums
+        run: cd packages && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: packages/*
+          generate_release_notes: true
